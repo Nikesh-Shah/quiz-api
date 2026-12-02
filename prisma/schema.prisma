@@ -1,0 +1,176 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  SUPER_ADMIN
+  TEACHER
+}
+
+enum QuestionType {
+  mcq
+  multi
+  tf
+  fill
+  poll
+  open
+}
+
+enum GameMode {
+  live
+  classic
+  homework
+}
+
+enum GameStatus {
+  lobby
+  question
+  reveal
+  leaderboard
+  running
+  ended
+}
+
+model User {
+  id        String    @id @default(uuid()) @db.Uuid
+  name      String
+  email     String    @unique
+  password  String
+  role      Role      @default(TEACHER)
+  createdAt DateTime  @default(now()) @map("created_at")
+  sessions  Session[]
+  quizzes   Quiz[]
+  games     Game[]
+
+  @@map("users")
+}
+
+model Session {
+  token     String   @id
+  userId    String   @map("user_id") @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model Quiz {
+  id          String     @id @default(uuid()) @db.Uuid
+  /// null for the built-in sample quizzes
+  ownerId     String?    @map("owner_id") @db.Uuid
+  owner       User?      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  ownerName   String     @map("owner_name")
+  title       String
+  description String     @default("")
+  subject     String     @default("Other")
+  grade       String     @default("")
+  cover       String     @default("")
+  isPublic    Boolean    @default(true)  @map("is_public")
+  plays       Int        @default(0)
+  createdAt   DateTime   @default(now()) @map("created_at")
+  updatedAt   DateTime   @updatedAt @map("updated_at")
+  questions   Question[]
+  games       Game[]
+
+  @@index([ownerId])
+  @@index([isPublic])
+  @@map("quizzes")
+}
+
+model Question {
+  /// unique within its quiz; ids come from the editor
+  id       String
+  quizId   String       @map("quiz_id") @db.Uuid
+  quiz     Quiz         @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  position Int
+  type     QuestionType
+  text     String
+  image    String       @default("")
+  time     Int          @default(30)
+  points   Int          @default(1000)
+  /// [{ text, correct }]
+  options  Json         @default("[]")
+  /// accepted answers for fill-in-the-blank
+  answers  String[]     @default([])
+
+  @@id([quizId, id])
+  @@map("questions")
+}
+
+/// One hosted session of a quiz. Also serves as its report.
+model Game {
+  id         String     @id @default(uuid()) @db.Uuid
+  code       String
+  quizId     String?    @map("quiz_id") @db.Uuid
+  quiz       Quiz?      @relation(fields: [quizId], references: [id], onDelete: SetNull)
+  quizTitle  String     @map("quiz_title")
+  hostId     String     @map("host_id") @db.Uuid
+  host       User       @relation(fields: [hostId], references: [id], onDelete: Cascade)
+  mode       GameMode
+  status     GameStatus
+  settings   Json
+  /// frozen copy of the quiz's questions (in play order), so reports survive quiz edits
+  questions  Json
+  current    Int        @default(-1)
+  qStartedAt DateTime?  @map("q_started_at")
+  endsAt     DateTime?  @map("ends_at")
+  createdAt  DateTime   @default(now()) @map("created_at")
+  endedAt    DateTime?  @map("ended_at")
+  players    Player[]
+
+  @@index([hostId])
+  @@index([code])
+  @@index([status])
+  @@map("games")
+}
+
+model Player {
+  id            String    @id @db.Uuid
+  gameId        String    @map("game_id") @db.Uuid
+  game          Game      @relation(fields: [gameId], references: [id], onDelete: Cascade)
+  name          String
+  avatar        String
+  score         Int       @default(0)
+  streak        Int       @default(0)
+  bestStreak    Int       @default(0) @map("best_streak")
+  /// question the player is on (student-paced modes)
+  index         Int       @default(0) @map("current_index")
+  finished      Boolean   @default(false)
+  kicked        Boolean   @default(false)
+  powerups      String[]  @default([])
+  activePowerup String?   @map("active_powerup")
+  /// { questionId: [hidden option indexes] } from 50-50
+  hidden        Json      @default("{}")
+  /// anti-cheat events: [{ type, at, question }]
+  alerts        Json      @default("[]")
+  qIndex        Int       @default(-1) @map("q_index")
+  qStartedAt    DateTime? @map("q_started_at")
+  qEndsAt       DateTime? @map("q_ends_at")
+  joinedAt      DateTime  @default(now()) @map("joined_at")
+  answers       Answer[]
+
+  @@index([gameId])
+  @@map("players")
+}
+
+model Answer {
+  playerId   String   @map("player_id") @db.Uuid
+  player     Player   @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  questionId String   @map("question_id")
+  /// option index, array of indexes, text, or null when time ran out
+  response   Json?
+  /// null for polls and open-ended questions
+  correct    Boolean?
+  points     Int      @default(0)
+  timeMs     Int?     @map("time_ms")
+  earned     String?
+  answeredAt DateTime @default(now()) @map("answered_at")
+
+  @@id([playerId, questionId])
+  @@map("answers")
+}

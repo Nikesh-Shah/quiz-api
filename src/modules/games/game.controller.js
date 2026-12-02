@@ -1,0 +1,30 @@
+const HttpError = require("../../utils/httpError");
+const quizService = require("../quizzes/quiz.service");
+const { quizProblems } = require("../quizzes/quiz.logic");
+const engine = require("./game.engine");
+
+const MODES = ["live", "classic", "homework"];
+const SETTINGS = ["shuffleQuestions", "shuffleOptions", "showLeaderboard", "powerups", "memes"];
+
+/** POST /api/quizzes/:id/games — start a game from a quiz. */
+exports.create = async (req, res) => {
+  const quiz = await quizService.findVisible(req.params.id, req.user);
+  const problems = quizProblems(quiz);
+  if (problems.length) throw new HttpError(400, problems[0], { problems });
+
+  const mode = MODES.includes(req.body?.mode) ? req.body.mode : "live";
+  const input = req.body?.settings || {};
+  const settings = {};
+  for (const k of SETTINGS) if (k in input) settings[k] = !!input[k];
+
+  const game = await engine.createGame({ quiz, hostId: req.user.id, mode, settings });
+  await quizService.countPlay(quiz.id);
+  res.json({ code: game.code, id: game.id });
+};
+
+/** GET /api/games/:code — check a join code. */
+exports.getByCode = (req, res) => {
+  const game = engine.games.get(req.params.code);
+  if (!game || game.status === "ended") throw new HttpError(404, "No game found with that code");
+  res.json({ code: game.code, quizTitle: game.quizTitle, mode: game.mode, status: game.status });
+};
