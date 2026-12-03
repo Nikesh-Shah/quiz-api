@@ -47,7 +47,7 @@ function cleanQuiz(body) {
     subject: str(body?.subject, 50) || "Other",
     grade: str(body?.grade, 30),
     cover: str(body?.cover, 1000),
-    isPublic: true,
+    isPublic: false,
     questions,
   };
 }

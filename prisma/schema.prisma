@@ -70,7 +70,7 @@ model Quiz {
   subject     String     @default("Other")
   grade       String     @default("")
   cover       String     @default("")
-  isPublic    Boolean    @default(true)  @map("is_public")
+  isPublic    Boolean    @default(false) @map("is_public")
   plays       Int        @default(0)
   createdAt   DateTime   @default(now()) @map("created_at")
   updatedAt   DateTime   @updatedAt @map("updated_at")

@@ -87,10 +87,10 @@ async function listLibrary({ q = "", subject = "" }) {
   return rows.map(toSummary);
 }
 
-/** A quiz the user may view: public, or their own. */
+/** A quiz the user may view: only their own (super admins may view any). Players join games by code instead. */
 async function findVisible(id, user) {
   const row = await prisma.quiz.findUnique({ where: { id }, include: withQuestions }).catch(() => null);
-  if (!row || (!row.isPublic && !canManage(user, row.ownerId))) throw new HttpError(404, "Quiz not found");
+  if (!row || !canManage(user, row.ownerId)) throw new HttpError(404, "Quiz not found");
   return toQuiz(row);
 }
 
@@ -130,8 +130,7 @@ async function duplicate(id, user) {
   const src = await findVisible(id, user);
   return create(user, {
     ...src,
-    title: src.ownerId === user.id ? `${src.title} (copy)` : src.title,
-    isPublic: true,
+    title: `${src.title} (copy)`,
   });
 }
 
