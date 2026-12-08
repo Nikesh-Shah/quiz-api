@@ -1,5 +1,6 @@
 const crypto = require("crypto");
 const shuffle = require("../../utils/shuffle");
+const { seededOrder } = shuffle;
 const { grade, publicQuestion, correctAnswer } = require("../quizzes/quiz.logic");
 const repo = require("./game.repository");
 
@@ -12,6 +13,16 @@ let io = null;
 const POWERUPS = ["double", "fifty", "time"];
 const ALERT_TYPES = ["tab", "window", "fullscreen", "resize", "copy", "paste"];
 const MAX_ALERTS = 300;
+const BROADCAST_MS = 100; // coalesce bursts of changes into one update per game
+
+/** Runs fn and logs instead of throwing, so one bad game can't take down the server. */
+function safely(label, fn) {
+  try {
+    return fn();
+  } catch (err) {
+    console.error(`${label} failed:`, err);
+  }
+}
 
 function newCode() {
   let code;
@@ -42,6 +53,21 @@ function alertSummary(p) {
   return { alertCount: list.length, alertCounts: counts, lastAlertAt: list.length ? list[list.length - 1].at : null };
 }
 
+const SHUFFLED_TYPES = ["mcq", "multi", "poll"];
+
+/** The question at position i for this player: self-paced games give every player their own order. */
+function questionAt(game, p, i) {
+  if (game.mode === "live" || !game.settings.shuffleQuestions) return game.questions[i];
+  const order = seededOrder(game.questions.length, `${game.id}:${p.id}`);
+  return game.questions[order[i]];
+}
+
+/** Shown position -> real option index for this player, or null when options keep their order. */
+function optionOrder(game, p, q) {
+  if (!q || !game.settings.shuffleOptions || !SHUFFLED_TYPES.includes(q.type)) return null;
+  return seededOrder(q.options.length, `${game.id}:${p.id}:${q.id}`);
+}
+
 function stats(game, p) {
   const answers = Object.values(p.answers);
   const graded = answers.filter((a) => a.correct !== null);
@@ -54,18 +80,21 @@ function stats(game, p) {
 
 // ---------- views ----------
 
-function playerView(game, p) {
+function playerView(game, p, board = ranked(game), ranks = null) {
   const live = game.mode === "live";
   const idx = live ? game.current : p.index;
-  const q = game.questions[idx];
+  const q = live ? game.questions[idx] : questionAt(game, p, idx);
   const ans = q ? p.answers[q.id] : null;
+  // the player sees options in their own order; answers are stored by real index
+  const order = optionOrder(game, p, q);
+  const shown = order ? { ...q, options: order.map((i) => q.options[i]) } : q;
+  const toShown = (i) => (order && typeof i === "number" ? order.indexOf(i) : i);
   let phase;
   if (game.status === "lobby") phase = "lobby";
   else if (game.status === "ended") phase = "ended";
   else if (live) phase = game.status;
   else phase = p.finished ? "finished" : ans ? "reveal" : "question";
 
-  const board = ranked(game);
   const showQ = ["question", "reveal", "leaderboard"].includes(phase) && q;
   return {
     code: game.code,
@@ -79,19 +108,19 @@ function playerView(game, p) {
       avatar: p.avatar,
       score: p.score,
       streak: p.streak,
-      rank: board.find((b) => b.id === p.id)?.rank,
+      rank: ranks ? ranks.get(p.id) : board.find((b) => b.id === p.id)?.rank,
       powerups: p.powerups,
       active: p.active,
       ...stats(game, p),
     },
     index: idx,
     total: game.questions.length,
-    question: showQ ? publicQuestion(q) : null,
+    question: showQ ? publicQuestion(shown) : null,
     endsAt: live ? game.endsAt : p.qEndsAt,
     now: Date.now(),
-    hidden: q ? p.hidden[q.id] || [] : [],
-    answer: ans || null,
-    correct: showQ && (ans || phase !== "question") ? correctAnswer(q) : null,
+    hidden: q ? (p.hidden[q.id] || []).map(toShown) : [],
+    answer: ans ? { ...ans, response: Array.isArray(ans.response) ? ans.response.map(toShown) : toShown(ans.response) } : null,
+    correct: showQ && (ans || phase !== "question") ? correctAnswer(shown) : null,
     leaderboard: game.settings.showLeaderboard || phase === "ended" ? board.slice(0, 10) : [],
     playerCount: board.length,
   };
@@ -149,26 +178,53 @@ function hostView(game) {
   };
 }
 
+// Updates are queued and sent together every BROADCAST_MS, so 200 players answering
+// at once cause a handful of broadcasts instead of 200 x 200 messages.
+const outbox = new Map(); // code -> { all, host, players: Set }
+
+function queue(game) {
+  let o = outbox.get(game.code);
+  if (!o) {
+    o = { all: false, host: false, players: new Set() };
+    outbox.set(game.code, o);
+    setTimeout(() => safely(`Broadcast ${game.code}`, () => flush(game)), BROADCAST_MS);
+  }
+  return o;
+}
+
+function flush(game) {
+  const o = outbox.get(game.code);
+  outbox.delete(game.code);
+  if (!o || !io) return;
+  if (o.all || o.host) io.to(`host:${game.code}`).emit("host:state", hostView(game));
+  const targets = o.all ? activePlayers(game) : [...o.players].filter((p) => !p.kicked);
+  if (!targets.length) return;
+  const board = ranked(game);
+  const ranks = new Map(board.map((b) => [b.id, b.rank]));
+  for (const p of targets) {
+    const sid = sockets.get(p.id);
+    if (sid) io.to(sid).emit("player:state", playerView(game, p, board, ranks));
+  }
+}
+
 function emitHost(game) {
-  io?.to(`host:${game.code}`).emit("host:state", hostView(game));
+  queue(game).host = true;
 }
 
 function emitPlayer(game, p) {
-  const sid = sockets.get(p.id);
-  if (sid) io?.to(sid).emit("player:state", playerView(game, p));
+  queue(game).players.add(p);
 }
 
 function broadcast(game) {
-  emitHost(game);
-  game.players.forEach((p) => !p.kicked && emitPlayer(game, p));
+  queue(game).all = true;
 }
 
 // ---------- lifecycle ----------
 
 async function createGame({ quiz, hostId, mode, settings, section = "" }) {
   const s = {
-    shuffleQuestions: false,
-    shuffleOptions: false,
+    shuffleQuestions: true,
+    shuffleOptions: true,
     showLeaderboard: true,
     powerups: true,
     memes: true,
@@ -176,8 +232,9 @@ async function createGame({ quiz, hostId, mode, settings, section = "" }) {
     ...settings,
   };
   const questions = structuredClone(quiz.questions);
-  if (s.shuffleQuestions) shuffle(questions);
-  if (s.shuffleOptions) questions.forEach((q) => ["mcq", "multi", "poll"].includes(q.type) && shuffle(q.options));
+  // live games share one question order; self-paced players each get their own (see questionAt),
+  // and every player gets their own option order (see optionOrder)
+  if (s.shuffleQuestions && mode === "live") shuffle(questions);
 
   const game = {
     id: crypto.randomUUID(),
@@ -204,7 +261,7 @@ async function createGame({ quiz, hostId, mode, settings, section = "" }) {
 
 function serveSelf(game, p) {
   if (game.status !== "running" || p.finished || p.qIndex === p.index) return;
-  const q = game.questions[p.index];
+  const q = questionAt(game, p, p.index);
   p.qIndex = p.index;
   p.qStartedAt = Date.now();
   p.qEndsAt = p.qStartedAt + q.time * 1000;
@@ -217,7 +274,7 @@ function startQuestion(game, i) {
   game.qStartedAt = Date.now();
   game.endsAt = game.qStartedAt + q.time * 1000;
   clearTimeout(timers.get(game.code));
-  timers.set(game.code, setTimeout(() => reveal(game), q.time * 1000 + 300));
+  timers.set(game.code, setTimeout(() => safely(`Reveal ${game.code}`, () => reveal(game)), q.time * 1000 + 300));
   persist(game);
   broadcast(game);
 }
@@ -353,12 +410,16 @@ function answer(game, p, { questionId, response }) {
     elapsed = Date.now() - game.qStartedAt;
   } else {
     if (game.status !== "running" || p.finished) return { error: "Not running" };
-    q = game.questions[p.index];
+    q = questionAt(game, p, p.index);
     elapsed = Date.now() - p.qStartedAt;
     if (elapsed > (p.qEndsAt - p.qStartedAt) + 3000) response = null; // timed out
   }
   if (!q || q.id !== questionId) return { error: "Wrong question" };
   if (p.answers[q.id]) return { error: "Already answered" };
+  const order = optionOrder(game, p, q);
+  if (order && response !== null && response !== undefined) {
+    response = Array.isArray(response) ? response.map((i) => order[i]) : order[response];
+  }
 
   const correct = grade(q, response);
   let points = 0;
@@ -413,8 +474,8 @@ function reportAlert(game, p, type) {
 
 function selfNext(game, p) {
   if (game.mode === "live" || game.status !== "running" || p.finished) return;
-  const q = game.questions[p.index];
-  if (!p.answers[q.id]) return;
+  const q = questionAt(game, p, p.index);
+  if (!q || !p.answers[q.id]) return;
   p.index += 1;
   if (p.index >= game.questions.length) p.finished = true;
   else serveSelf(game, p);
@@ -427,7 +488,7 @@ function usePowerup(game, p, type) {
   const at = p.powerups.indexOf(type);
   if (at < 0) return;
   const live = game.mode === "live";
-  const q = live ? game.questions[game.current] : game.questions[p.index];
+  const q = live ? game.questions[game.current] : questionAt(game, p, p.index);
   const open = live ? game.status === "question" : game.status === "running" && !p.finished;
   if (!q || !open || p.answers[q.id]) return;
 

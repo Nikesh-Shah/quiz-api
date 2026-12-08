@@ -50,30 +50,68 @@ async function insertGame(g) {
   });
 }
 
+// What was last written, so each save only sends rows that actually changed.
+const savedGame = new Map(); // gameId -> JSON of the game row
+const savedPlayers = new Map(); // playerId -> JSON of the player row
+const savedAnswers = new Map(); // playerId -> Set of questionIds already inserted
+
 async function writeGame(g) {
-  const answers = g.players.flatMap((p) =>
-    Object.entries(p.answers).map(([questionId, a]) => ({
-      playerId: p.id,
-      questionId,
-      response: a.response ?? undefined,
-      correct: a.correct,
-      points: a.points,
-      timeMs: a.timeMs,
-      earned: a.earned ?? null,
-    })),
-  );
+  // Questions never change after insertGame, so they are not rewritten.
+  const { questions: _q, ...row } = gameRow(g);
+  const gameJson = JSON.stringify(row);
+  const gameChanged = savedGame.get(g.id) !== gameJson;
+
+  const players = [];
+  const answers = [];
+  for (const p of g.players) {
+    const data = playerRow(p);
+    const json = JSON.stringify(data);
+    if (savedPlayers.get(p.id) !== json) players.push({ p, data, json });
+    const done = savedAnswers.get(p.id);
+    for (const [questionId, a] of Object.entries(p.answers)) {
+      if (done?.has(questionId)) continue;
+      answers.push({
+        playerId: p.id,
+        questionId,
+        response: a.response ?? undefined,
+        correct: a.correct,
+        points: a.points,
+        timeMs: a.timeMs,
+        earned: a.earned ?? null,
+      });
+    }
+  }
+  if (!gameChanged && !players.length && !answers.length) return;
+
   await prisma.$transaction([
-    prisma.game.update({ where: { id: g.id }, data: gameRow(g) }),
-    ...g.players.map((p) =>
+    ...(gameChanged ? [prisma.game.update({ where: { id: g.id }, data: row })] : []),
+    ...players.map(({ p, data }) =>
       prisma.player.upsert({
         where: { id: p.id },
-        create: { id: p.id, gameId: g.id, joinedAt: toDate(p.joinedAt), ...playerRow(p) },
-        update: playerRow(p),
+        create: { id: p.id, gameId: g.id, joinedAt: toDate(p.joinedAt), ...data },
+        update: data,
       }),
     ),
     // answers never change once given, so only new ones are inserted
-    prisma.answer.createMany({ data: answers, skipDuplicates: true }),
+    ...(answers.length ? [prisma.answer.createMany({ data: answers, skipDuplicates: true })] : []),
   ]);
+
+  savedGame.set(g.id, gameJson);
+  for (const { p, json } of players) savedPlayers.set(p.id, json);
+  for (const a of answers) {
+    if (!savedAnswers.has(a.playerId)) savedAnswers.set(a.playerId, new Set());
+    savedAnswers.get(a.playerId).add(a.questionId);
+  }
+  if (g.status === "ended") forget(g);
+}
+
+/** Drop the change-tracking for a finished game. */
+function forget(g) {
+  savedGame.delete(g.id);
+  for (const p of g.players) {
+    savedPlayers.delete(p.id);
+    savedAnswers.delete(p.id);
+  }
 }
 
 // One write at a time per game, coalescing bursts of changes.
@@ -82,8 +120,9 @@ const pending = new Map(); // gameId -> { timer, running, again }
 function saveGame(g, { now = false } = {}) {
   let s = pending.get(g.id);
   if (!s) pending.set(g.id, (s = { timer: null, running: null, again: false }));
-  clearTimeout(s.timer);
   const run = () => {
+    clearTimeout(s.timer);
+    s.timer = null;
     if (s.running) {
       s.again = true;
       return s.running;
@@ -95,12 +134,13 @@ function saveGame(g, { now = false } = {}) {
         if (s.again) {
           s.again = false;
           run();
-        } else pending.delete(g.id);
+        } else if (!s.timer) pending.delete(g.id);
       });
     return s.running;
   };
   if (now) return run();
-  s.timer = setTimeout(run, 300);
+  // Keep an already-scheduled save: resetting it on every change would delay it forever in a busy game.
+  if (!s.timer) s.timer = setTimeout(run, 1000);
 }
 
 /** Unfinished games, rebuilt into their in-memory shape. */
