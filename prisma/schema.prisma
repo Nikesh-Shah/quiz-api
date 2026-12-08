@@ -36,15 +36,17 @@ enum GameStatus {
 }
 
 model User {
-  id        String    @id @default(uuid()) @db.Uuid
-  name      String
-  email     String    @unique
-  password  String
-  role      Role      @default(TEACHER)
-  createdAt DateTime  @default(now()) @map("created_at")
-  sessions  Session[]
-  quizzes   Quiz[]
-  games     Game[]
+  id            String             @id @default(uuid()) @db.Uuid
+  name          String
+  email         String             @unique
+  password      String
+  role          Role               @default(TEACHER)
+  createdAt     DateTime           @default(now()) @map("created_at")
+  sessions      Session[]
+  quizzes       Quiz[]
+  games         Game[]
+  /// quizzes other teachers shared with this user
+  sharedQuizzes QuizCollaborator[]
 
   @@map("users")
 }
@@ -60,26 +62,40 @@ model Session {
 }
 
 model Quiz {
-  id          String     @id @default(uuid()) @db.Uuid
+  id            String             @id @default(uuid()) @db.Uuid
   /// null for the built-in sample quizzes
-  ownerId     String?    @map("owner_id") @db.Uuid
-  owner       User?      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  ownerName   String     @map("owner_name")
-  title       String
-  description String     @default("")
-  subject     String     @default("Other")
-  grade       String     @default("")
-  cover       String     @default("")
-  isPublic    Boolean    @default(false) @map("is_public")
-  plays       Int        @default(0)
-  createdAt   DateTime   @default(now()) @map("created_at")
-  updatedAt   DateTime   @updatedAt @map("updated_at")
-  questions   Question[]
-  games       Game[]
+  ownerId       String?            @map("owner_id") @db.Uuid
+  owner         User?              @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  ownerName     String             @map("owner_name")
+  title         String
+  description   String             @default("")
+  subject       String             @default("Other")
+  grade         String             @default("")
+  cover         String             @default("")
+  isPublic      Boolean            @default(false) @map("is_public")
+  plays         Int                @default(0)
+  createdAt     DateTime           @default(now()) @map("created_at")
+  updatedAt     DateTime           @updatedAt @map("updated_at")
+  questions     Question[]
+  games         Game[]
+  collaborators QuizCollaborator[]
 
   @@index([ownerId])
   @@index([isPublic])
   @@map("quizzes")
+}
+
+/// A teacher the owner shared a quiz with: they can view, edit and host it.
+model QuizCollaborator {
+  quizId    String   @map("quiz_id") @db.Uuid
+  quiz      Quiz     @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  userId    String   @map("user_id") @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@id([quizId, userId])
+  @@index([userId])
+  @@map("quiz_collaborators")
 }
 
 model Question {
