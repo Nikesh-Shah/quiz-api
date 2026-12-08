@@ -8,9 +8,11 @@ const scope = (user) => (isSuperAdmin(user) ? {} : { hostId: user.id });
 
 const ms = (d) => (d ? d.getTime() : null);
 
-async function list(user) {
+/** All reports the user may see, or only the games played from one quiz when quizId is given. */
+async function list(user, { quizId } = {}) {
+  if (quizId && !/^[0-9a-f-]{36}$/i.test(String(quizId))) return [];
   const rows = await prisma.game.findMany({
-    where: scope(user),
+    where: { ...scope(user), ...(quizId ? { quizId: String(quizId) } : {}) },
     orderBy: { createdAt: "desc" },
     include: { players: { where: { kicked: false }, select: { answers: { select: { correct: true } } } } },
   });
@@ -20,7 +22,9 @@ async function list(user) {
     return {
       id: g.id,
       code: g.code,
+      quizId: g.quizId,
       quizTitle: g.quizTitle,
+      section: g.section,
       mode: g.mode,
       status: g.status,
       createdAt: ms(g.createdAt),
@@ -44,7 +48,9 @@ async function getOne(id, user) {
   return {
     id: g.id,
     code: g.code,
+    quizId: g.quizId,
     quizTitle: g.quizTitle,
+    section: g.section,
     mode: g.mode,
     status: g.status,
     createdAt: ms(g.createdAt),

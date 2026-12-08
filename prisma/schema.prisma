@@ -109,6 +109,8 @@ model Game {
   quizId     String?    @map("quiz_id") @db.Uuid
   quiz       Quiz?      @relation(fields: [quizId], references: [id], onDelete: SetNull)
   quizTitle  String     @map("quiz_title")
+  /// which class or section played this game, e.g. "Grade 8 – A"; empty when not given
+  section    String     @default("")
   hostId     String     @map("host_id") @db.Uuid
   host       User       @relation(fields: [hostId], references: [id], onDelete: Cascade)
   mode       GameMode
@@ -124,6 +126,7 @@ model Game {
   players    Player[]
 
   @@index([hostId])
+  @@index([quizId])
   @@index([code])
   @@index([status])
   @@map("games")

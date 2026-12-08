@@ -17,7 +17,9 @@ exports.create = async (req, res) => {
   const settings = {};
   for (const k of SETTINGS) if (k in input) settings[k] = !!input[k];
 
-  const game = await engine.createGame({ quiz, hostId: req.user.id, mode, settings });
+  const section = String(req.body?.section ?? "").trim().replace(/\s+/g, " ").slice(0, 60);
+
+  const game = await engine.createGame({ quiz, hostId: req.user.id, mode, settings, section });
   await quizService.countPlay(quiz.id);
   res.json({ code: game.code, id: game.id });
 };

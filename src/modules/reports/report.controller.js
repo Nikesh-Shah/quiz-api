@@ -1,6 +1,6 @@
 const reportService = require("./report.service");
 
-exports.list = async (req, res) => res.json(await reportService.list(req.user));
+exports.list = async (req, res) => res.json(await reportService.list(req.user, { quizId: req.query.quizId }));
 
 exports.getOne = async (req, res) => res.json(await reportService.getOne(req.params.id, req.user));
 

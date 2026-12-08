@@ -120,6 +120,7 @@ function hostView(game) {
     code: game.code,
     mode: game.mode,
     quizTitle: game.quizTitle,
+    section: game.section || "",
     status: game.status,
     settings: game.settings,
     current: game.current,
@@ -164,7 +165,7 @@ function broadcast(game) {
 
 // ---------- lifecycle ----------
 
-async function createGame({ quiz, hostId, mode, settings }) {
+async function createGame({ quiz, hostId, mode, settings, section = "" }) {
   const s = {
     shuffleQuestions: false,
     shuffleOptions: false,
@@ -183,6 +184,7 @@ async function createGame({ quiz, hostId, mode, settings }) {
     code: newCode(),
     quizId: quiz.id,
     quizTitle: quiz.title,
+    section,
     hostId,
     mode,
     settings: s,

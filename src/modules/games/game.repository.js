@@ -46,7 +46,7 @@ function playerRow(p) {
 
 async function insertGame(g) {
   await prisma.game.create({
-    data: { id: g.id, quizId: g.quizId, hostId: g.hostId, createdAt: toDate(g.createdAt), ...gameRow(g) },
+    data: { id: g.id, quizId: g.quizId, hostId: g.hostId, section: g.section || "", createdAt: toDate(g.createdAt), ...gameRow(g) },
   });
 }
 
@@ -114,6 +114,7 @@ async function loadUnfinished() {
     code: r.code,
     quizId: r.quizId,
     quizTitle: r.quizTitle,
+    section: r.section,
     hostId: r.hostId,
     mode: r.mode,
     status: r.status,
