@@ -82,11 +82,13 @@ function liveGame(g) {
 
 async function end(id, user) {
   const g = await findOwned(id, user);
+  const wasRunning = g.status !== "ended";
   const game = liveGame(g);
   if (game && game.status !== "ended") await engine.endGame(game);
   else if (g.status !== "ended") {
     await prisma.game.update({ where: { id }, data: { status: "ended", endedAt: new Date(), endsAt: null } });
   }
+  return { quizTitle: g.quizTitle, wasRunning };
 }
 
 async function remove(id, user) {
@@ -97,6 +99,7 @@ async function remove(id, user) {
     engine.games.delete(g.code);
   }
   await prisma.game.delete({ where: { id } });
+  return { quizTitle: g.quizTitle };
 }
 
 module.exports = { list, getOne, end, remove };

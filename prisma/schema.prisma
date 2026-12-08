@@ -193,3 +193,24 @@ model Answer {
   @@id([playerId, questionId])
   @@map("answers")
 }
+
+/// Who did what and when, for the super admin's activity log. Keeps a copy of the user's
+/// email and name so entries still read correctly after the account is deleted.
+model ActivityLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  at        DateTime @default(now())
+  userId    String?  @map("user_id") @db.Uuid
+  userEmail String   @default("") @map("user_email")
+  userName  String   @default("") @map("user_name")
+  /// e.g. "auth.login", "auth.login_failed", "quiz.delete", "game.start"
+  action    String
+  /// what it was done to, e.g. a quiz title
+  target    String   @default("")
+  ip        String   @default("")
+  detail    Json?
+
+  @@index([at])
+  @@index([userId])
+  @@index([action])
+  @@map("activity_logs")
+}

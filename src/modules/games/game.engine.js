@@ -13,6 +13,7 @@ let io = null;
 const POWERUPS = ["double", "fifty", "time"];
 const ALERT_TYPES = ["tab", "window", "fullscreen", "resize", "copy", "paste"];
 const MAX_ALERTS = 300;
+const MAX_PLAYERS = 300; // per game: stops one person filling a game with bots
 const BROADCAST_MS = 100; // coalesce bursts of changes into one update per game
 
 /** Runs fn and logs instead of throwing, so one bad game can't take down the server. */
@@ -44,6 +45,14 @@ function ranked(game) {
     .slice()
     .sort((a, b) => b.score - a.score)
     .map((p, i) => ({ id: p.id, name: p.name, avatar: p.avatar, score: p.score, rank: i + 1 }));
+}
+
+/**
+ * The id other players see for someone on the leaderboard. The real player id works as a
+ * rejoin key (player:join with playerId), so it must never be sent to other players.
+ */
+function publicId(id) {
+  return crypto.createHash("sha256").update(String(id)).digest("hex").slice(0, 16);
 }
 
 function alertSummary(p) {
@@ -103,7 +112,7 @@ function playerView(game, p, board = ranked(game), ranks = null) {
     settings: game.settings,
     phase,
     me: {
-      id: p.id,
+      id: publicId(p.id), // matches this player's row in the leaderboard below
       name: p.name,
       avatar: p.avatar,
       score: p.score,
@@ -121,7 +130,7 @@ function playerView(game, p, board = ranked(game), ranks = null) {
     hidden: q ? (p.hidden[q.id] || []).map(toShown) : [],
     answer: ans ? { ...ans, response: Array.isArray(ans.response) ? ans.response.map(toShown) : toShown(ans.response) } : null,
     correct: showQ && (ans || phase !== "question") ? correctAnswer(shown) : null,
-    leaderboard: game.settings.showLeaderboard || phase === "ended" ? board.slice(0, 10) : [],
+    leaderboard: game.settings.showLeaderboard || phase === "ended" ? board.slice(0, 10).map((r) => ({ ...r, id: publicId(r.id) })) : [],
     playerCount: board.length,
   };
 }
@@ -350,9 +359,10 @@ function joinGame(game, { name, avatar, playerId }, socketId) {
   let p = playerId && game.players.find((x) => x.id === playerId);
   if (p?.kicked) return { error: "You were removed from this game" };
   if (!p) {
+    if (activePlayers(game).length >= MAX_PLAYERS) return { error: "This game is full" };
     let clean = String(name || "").trim().slice(0, 20);
     if (!clean) return { error: "Enter your name" };
-    const taken = new Set(game.players.map((x) => x.name.toLowerCase()));
+    const taken = new Set(activePlayers(game).map((x) => x.name.toLowerCase())); // removed players free their name
     let final = clean;
     for (let n = 2; taken.has(final.toLowerCase()); n++) final = `${clean} ${n}`;
     p = {
@@ -401,6 +411,15 @@ function maybeRevealEarly(game) {
   if (!waiting.length && anyone) reveal(game);
 }
 
+/** Keep only an answer shape that fits the question, so junk sent from a modified client isn't stored. */
+function cleanResponse(q, r) {
+  const n = q.options.length;
+  const isIndex = (i) => Number.isInteger(i) && i >= 0 && i < n;
+  if (["mcq", "tf", "poll"].includes(q.type)) return isIndex(r) ? r : null;
+  if (q.type === "multi") return Array.isArray(r) ? [...new Set(r.filter(isIndex))] : null;
+  return typeof r === "string" ? r.slice(0, 500) : null; // fill / open: typed text
+}
+
 function answer(game, p, { questionId, response }) {
   const live = game.mode === "live";
   let q, elapsed;
@@ -416,6 +435,7 @@ function answer(game, p, { questionId, response }) {
   }
   if (!q || q.id !== questionId) return { error: "Wrong question" };
   if (p.answers[q.id]) return { error: "Already answered" };
+  response = cleanResponse(q, response);
   const order = optionOrder(game, p, q);
   if (order && response !== null && response !== undefined) {
     response = Array.isArray(response) ? response.map((i) => order[i]) : order[response];

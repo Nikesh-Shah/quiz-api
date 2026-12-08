@@ -1,6 +1,21 @@
 const { userFromToken } = require("../auth/auth.service");
 const engine = require("./game.engine");
 const { canManage } = require("../../utils/permissions");
+const { logActivity } = require("../../utils/activity");
+
+// Joining with a wrong code: at most 30 tries per IP every 5 minutes, so game codes can't be guessed.
+const badJoins = new Map(); // ip -> { count, resetAt }
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, h] of badJoins) if (h.resetAt <= now) badJoins.delete(ip);
+}, 5 * 60 * 1000).unref();
+const tooManyBadJoins = (ip) => (badJoins.get(ip)?.resetAt ?? 0) > Date.now() && badJoins.get(ip).count >= 30;
+function countBadJoin(ip) {
+  const now = Date.now();
+  const h = badJoins.get(ip);
+  if (!h || h.resetAt <= now) badJoins.set(ip, { count: 1, resetAt: now + 5 * 60 * 1000 });
+  else h.count++;
+}
 
 const reply = (ack, value) => typeof ack === "function" && ack(value);
 
@@ -51,6 +66,7 @@ async function registerGameSockets(io) {
       const game = engine.games.get(String(code));
       if (!user || !game || !canManage(user, game.hostId)) return reply(ack, { error: "Game not found" });
       socket.data.hostCode = game.code;
+      socket.data.hostUser = { id: user.id, name: user.name, email: user.email };
       socket.join(`host:${game.code}`);
       reply(ack, { ok: true });
       engine.emitHost(game);
@@ -59,15 +75,39 @@ async function registerGameSockets(io) {
     on("host:action", ({ action, playerId } = {}, ack) => {
       const game = engine.games.get(socket.data.hostCode);
       if (!game) return reply(ack, { error: "Game not found" });
+      const kicked = action === "kick" ? game.players.find((p) => p.id === playerId)?.name : undefined;
+      const before = game.status;
       engine.hostAction(game, action, playerId);
+      // log the host's decisions (not every "next question", which would flood the log)
+      const LOGGED = { start: "game.host_start", end: "game.host_end", kick: "game.kick", toggleWarn: "game.toggle_warnings" };
+      if (LOGGED[action] && !(action === "start" && before !== "lobby")) {
+        logActivity({ ip: socket.handshake.address }, LOGGED[action], {
+          user: socket.data.hostUser,
+          target: action === "kick" ? kicked || "a player" : game.quizTitle,
+          detail: {
+            gameId: game.id,
+            code: game.code,
+            quiz: game.quizTitle,
+            ...(action === "toggleWarn" ? { warnings: game.settings.warnStudents !== false } : {}),
+          },
+        });
+      }
       reply(ack, { ok: true });
     });
 
     // ----- player -----
 
     on("player:join", ({ code, name, avatar, playerId } = {}, ack) => {
+      const ip = socket.handshake.address;
+      if (tooManyBadJoins(ip)) return reply(ack, { error: "Too many wrong codes. Wait a few minutes and try again." });
       const game = engine.games.get(String(code));
-      if (!game) return reply(ack, { error: "No game found with that code" });
+      if (!game) {
+        countBadJoin(ip);
+        return reply(ack, { error: "No game found with that code" });
+      }
+      // one player per connection: a script can't add hundreds of players over a single socket
+      // (a player the teacher removed may join again as someone new, with a new name and avatar)
+      if (socket.data.playerId && socket.data.playerId !== playerId && playerCtx()) return reply(ack, { error: "Already joined" });
       const result = engine.joinGame(game, { name, avatar, playerId }, socket.id);
       if (result.error) return reply(ack, result);
       socket.data.code = game.code;

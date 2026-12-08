@@ -4,6 +4,11 @@ const TYPES = ["mcq", "multi", "tf", "fill", "poll", "open"];
 const GRADED = ["mcq", "multi", "tf", "fill"];
 
 const str = (v, max) => String(v ?? "").trim().slice(0, max);
+/** Only web links and inline images; anything else (javascript:, file:...) is dropped. */
+const imageUrl = (v) => {
+  const s = str(v, 1000);
+  return /^https?:\/\//i.test(s) || /^data:image\/(png|jpe?g|gif|webp);/i.test(s) ? s : "";
+};
 
 function cleanQuestion(q) {
   const type = TYPES.includes(q?.type) ? q.type : "mcq";
@@ -11,7 +16,7 @@ function cleanQuestion(q) {
     id: str(q?.id, 64) || crypto.randomUUID(),
     type,
     text: str(q?.text, 500),
-    image: str(q?.image, 1000),
+    image: imageUrl(q?.image),
     time: Math.min(300, Math.max(5, Number(q?.time) || 30)),
     points: 1,
     options: [],
@@ -46,7 +51,7 @@ function cleanQuiz(body) {
     description: str(body?.description, 1000),
     subject: str(body?.subject, 50) || "Other",
     grade: str(body?.grade, 30),
-    cover: str(body?.cover, 1000),
+    cover: imageUrl(body?.cover),
     isPublic: false,
     questions,
   };

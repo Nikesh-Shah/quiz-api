@@ -136,7 +136,8 @@ async function update(id, user, body) {
 
 async function remove(id, user) {
   await assertOwned(id, user);
-  await prisma.quiz.delete({ where: { id } });
+  const row = await prisma.quiz.delete({ where: { id }, select: { title: true } });
+  return row;
 }
 
 async function duplicate(id, user) {
@@ -168,7 +169,7 @@ async function listCollaborators(id, user) {
 /** Owner only: share the quiz with another teacher by their account email. */
 async function addCollaborator(id, user, email) {
   await assertOwned(id, user);
-  const clean = String(email || "").trim().toLowerCase();
+  const clean = String(email || "").trim().toLowerCase().slice(0, 254);
   if (!clean) throw new HttpError(400, "Enter the teacher's email");
   const target = await prisma.user.findUnique({ where: { email: clean }, select: { id: true } });
   if (!target) throw new HttpError(404, "No teacher has an account with that email");

@@ -2,6 +2,7 @@ const HttpError = require("../../utils/httpError");
 const quizService = require("../quizzes/quiz.service");
 const { quizProblems } = require("../quizzes/quiz.logic");
 const engine = require("./game.engine");
+const { logActivity } = require("../../utils/activity");
 
 const MODES = ["live", "classic", "homework"];
 const SETTINGS = ["shuffleQuestions", "shuffleOptions", "showLeaderboard", "powerups", "memes"];
@@ -21,6 +22,7 @@ exports.create = async (req, res) => {
 
   const game = await engine.createGame({ quiz, hostId: req.user.id, mode, settings, section });
   await quizService.countPlay(quiz.id);
+  logActivity(req, "game.start", { target: quiz.title, detail: { gameId: game.id, code: game.code, mode, section } });
   res.json({ code: game.code, id: game.id });
 };
 
