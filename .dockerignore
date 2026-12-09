@@ -1,0 +1,15 @@
+node_modules
+src/generated
+data
+.env
+.env.*
+.git
+.gitignore
+.neon
+.agents
+.claude
+.windsurf
+Caddyfile
+Dockerfile
+docker-compose.yml
+*.log

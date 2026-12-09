@@ -1,0 +1,35 @@
+services:
+  api:
+    build: .
+    image: quiz-api
+    container_name: quiz-api
+    env_file:
+      - path: .env
+        format: raw # keep $ and other characters in values as-is
+    environment:
+      PORT: 4000
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    container_name: quiz-caddy
+    depends_on:
+      - api
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp" # HTTP/3
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:-localhost}
+      ACME_EMAIL: ${ACME_EMAIL:-admin@example.com}
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # reach the web app on the host (also works on Linux)
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data # certificates, kept across restarts
+      - caddy_config:/config
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

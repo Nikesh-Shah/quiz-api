@@ -1,0 +1,22 @@
+# Caddy reverse proxy with automatic HTTPS (runs in Docker, see docker-compose.yml).
+# Local:      docker compose up -d                 -> https://localhost (Caddy's local CA)
+# Production: set SITE_DOMAIN and ACME_EMAIL (in a shell or a file passed with --env-file),
+#             point DNS here, open ports 80 + 443  -> real Let's Encrypt certificate.
+{
+	email {$ACME_EMAIL:admin@example.com}
+}
+
+{$SITE_DOMAIN:localhost} {
+	encode zstd gzip
+
+	# API + Socket.IO (the "api" container); WebSockets are proxied automatically
+	@api path /api/* /socket.io/*
+	handle @api {
+		reverse_proxy api:4000
+	}
+
+	# Everything else: Next.js (quiz-web, `npm start` on the host machine on :3000)
+	handle {
+		reverse_proxy {$WEB_UPSTREAM:host.docker.internal:3000}
+	}
+}
